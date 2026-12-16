@@ -1,1 +1,172 @@
-# DERMAGENTS
+# Derm Agents — AI-Powered Dermatology Agent-Based Modeling System
+
+**Developed and designed by Ali Raza** · University of Central Punjab · Section AG2 · Agent Based Modelling
+
+> Academic simulation only. Not a medical device, not medical advice, no real prescriptions.
+> Only synthetic patients are stored. Do not upload real patient photographs.
+
+DermaAgents couples a trained skin-image classifier with five autonomous agents, a Mesa
+clinic simulation, LangGraph orchestration, an rdflib ontology, a NetworkX knowledge graph
+and a LangChain RAG pipeline. It shows how AI assistance changes waiting time, workload,
+congestion and diagnostic agreement across a whole clinic.
+
+## What is in this repository
+
+```
+backend/
+  dermaagents/
+    ml/            dataset_audit · prepare (grouped split, features) · train · selective · inference
+      tools/       Caffe->ONNX, TFLite->ONNX and ONNX-editing tools used to obtain the backbones
+    agents/        live agents (LangGraph) · LangChain tools · agent specifications · reasoning techniques
+    simulation/    Mesa ClinicModel (5 agent types) · six scenarios · live run manager
+    workflow/      LangGraph per-patient state graph (9 nodes, conditional routing, checkpointing)
+    knowledge/     sources · facts · rdflib ontology · NetworkX KG · RAG pipeline
+    api/           FastAPI app (all endpoints + SPA hosting)
+  artifacts/       models, evaluation reports, dataset audit, demo test images, scenario results
+  tests/           55 pytest tests (dataset, inference, agents, reasoning, workflow, Mesa, KG, RAG, API, end-to-end)
+frontend/          React 19 + TypeScript + Tailwind v4, one scrolling page (no dashboards), esbuild build,
+                   three.js interface (hero particle network, interactive 3D agent network replaying each case),
+                   editorial design: off-white canvas, Inter only, small type, light / deep-black dark theme,
+                   Playwright e2e test (light, dark, mobile)
+vendor/            offline-sandbox copies of pure-Python libs (ignored when real packages are installed)
+docs/              DEPLOYMENT.md · MODEL_CARD.md · RESULTS.md
+Dockerfile         full single-container image (ensemble model, needs ~1 GB RAM)
+Dockerfile.render  lite image for Render's free plan (MobileNetV2, ~395 MB peak RAM) + render.yaml
+```
+
+## Run it on your own computer (localhost)
+
+* **Windows:** double-click `run.bat` (recommended: picks Python 3.11–3.13, sets up `.venv` once and opens the browser;
+  `run.bat 8080` uses another port, `run.bat reinstall` rebuilds the environment, `run_tests.bat` runs the tests).
+  `start_windows.bat` still works as a simpler alternative.
+* **macOS / Linux:** run `./start_mac_linux.sh`
+
+Both scripts create a virtual environment, install the requirements (first run only) and open
+**http://127.0.0.1:8000**. You need Python 3.11 or 3.12 and an internet connection for the first install.
+Node.js is not required: the built frontend (`frontend/dist`) is served by the backend.
+
+## Full vs lite model
+
+The GitHub repository does not contain `backend/artifacts/models/resnet50v2_imagenet.onnx` (102 MB,
+over GitHub's file limit). Without it the app automatically uses the **lite** MobileNetV2 checkpoint
+(57.7% test accuracy). Copy that file from the project ZIP into `backend/artifacts/models/` to
+enable the **full ensemble** (61.5%).
+
+## Free public deployment
+
+Push to GitHub, then on render.com choose **New → Blueprint** and select the repo. `render.yaml`
+builds `Dockerfile.render` (lite MobileNetV2 model, fits the free 512 MB plan). Full steps: docs/DEPLOYMENT.md.
+
+## Quick start (manual)
+
+```bash
+# backend (Python 3.11+)
+cd backend && pip install -r requirements.txt
+python -m uvicorn dermaagents.api.main:app --port 8000      # serves API + built frontend
+# frontend (only if you change it; dist/ is committed)
+cd frontend && npm install && npm run build
+# tests
+cd backend && pytest -q                                      # 43 tests
+python ../frontend/tests/e2e.py http://127.0.0.1:8000        # every section + scan, patient and clinic flows (light, dark, mobile)
+```
+Open http://127.0.0.1:8000. API docs: http://127.0.0.1:8000/docs.
+
+Reproduce the ML pipeline from the dataset ZIP: `DATASET_ZIP=... ./scripts/reproduce_pipeline.sh`.
+
+## The website (one scrolling page)
+
+Cover · **Scan** (photo or test image, symptoms, 0/1/3/8-shot examples, run the five agents, clinician
+override) · **Evidence** (four signals the tree of thought weighs + reasoning tabs) · **Multi-agent
+workflow** (three.js network replaying the real messages, message log, sequence diagram, LangGraph
+workflow, 5×5 message matrix, agent roles) · **Patient data** (register synthetic patients, roster
+with case counts, scan a patient) · **Pipeline** (see → reason → verify) · **Clinic** (live Mesa
+simulation, traditional vs knowledge-augmented comparison) · **Knowledge** (knowledge graph, cited
+RAG answers, source library) · **Records** (metrics, searchable case history, PDF/CSV/JSON export).
+
+## How the agents connect (multi-agent message protocol)
+
+Every LangGraph node emits typed FIPA-ACL style messages (`request`, `inform`, `query`, `propose`,
+`confirm`, `reject`, `agree`) with sender, receiver, content and the node that sent it. They are
+returned as `case["messages"]` and summarised in `case["reasoning"]["communication"]`
+(pair counts, performative counts). A typical case:
+
+```
+Patient → Clinic          request  Admit me: 2 symptoms, moderate
+Clinic → Patient          inform   Room 2, wait 15 min
+Clinic → AI Diagnostic    request  Analyse the skin photo
+AI Diagnostic → Dermatologist  propose  Acne at 66% (uncertain); 7/7 views agree
+Dermatologist → Patient   query    Further assessment: symptoms re-checked
+Dermatologist → Clinic    inform   Knowledge graph: supported
+Dermatologist → Treatment request  Plan care for Acne
+Treatment → Patient       inform   3 stage(s), 30 weeks
+Treatment → Clinic        inform   Follow-up: resolved
+```
+
+The Dermatologist Agent also has **case memory**: before deciding it looks up past cases in the
+database with the same AI prediction and how often clinicians accepted or overrode it
+(`review["memory"]`). Patient data is linked to every case (`GET /api/patients`,
+`GET /api/patients/{id}`), and RAG answers cite their knowledge-base chunks.
+
+## Agent reasoning techniques (Agent Based Modelling topics)
+
+All computed from real model / knowledge-graph / workflow data (no LLM needed), returned in
+`case["reasoning"]` by `POST /api/agents/run` and shown in the Evidence section.
+
+| Technique | Where | What it does |
+|---|---|---|
+| Chain of thought | AI Diagnostic Agent | Step-by-step verdict: quality → features → class scores → calibration → OOD → conclusion |
+| Self-consistency | AI Diagnostic Agent | Classifies 7 views of the image (mirror, flip, ±15°, zoom, brighter) and takes the majority; < 5/7 agreement makes confidence insufficient |
+| Tree of thought | Dermatologist Agent | Expands candidate diagnoses as branches, scores each (classifier 45 %, symptoms 30 %, self-check 15 %, examples 10 %), prunes < 20 % |
+| NFA | LangGraph workflow | Each state's set of possible next states and the one taken |
+| Zero / one / few / multi-shot | AI Diagnostic Agent | 0, 1, 3 or 8 most similar labelled examples vote (similarity-weighted); form field `shots` |
+| Internal feedback | All agents | Self-evaluation checks (self-consistency, conformal set, examples, tree of thought) |
+| External feedback | Environment | Knowledge-graph verification, clinician override, treatment follow-up |
+| ReAct | All agents | Think → Act (tool call) → Observe transcript from the execution trace |
+| Interface | Frontend | three.js 3D agent network + particle network |
+
+When the reviewer alone cannot decide, a tree-of-thought path scoring ≥ 0.5 that ≥ 6/7 image views
+also agree on gives a **provisional** diagnosis that stays flagged for in-person assessment.
+
+## API
+
+`POST /api/patients` · `GET /api/patients` (+ `/{id}`) · `POST /api/diagnosis/predict` · `POST /api/agents/run` ·
+`POST /api/simulation/{start,pause,resume,reset}` · `GET /api/simulation/{status,metrics}` ·
+`POST /api/scenarios/compare` (+ `GET /api/jobs/{id}`, `GET /api/scenarios/latest`) ·
+`GET /api/knowledge-graph` (+ `/node/{id}`) · `POST /api/rag/query` · `GET /api/cases` (+ `/{id}`) ·
+`GET /api/analytics` · `POST /api/reports/export` · `GET /api/model/info` · `GET /api/dataset/summary` ·
+`GET /api/workflow/graph` · `GET /api/agents/specs` · `GET /api/health`.
+
+## Key results (see docs/RESULTS.md)
+
+* **Dataset**: 3,795 images in the upload, 0 corrupted; 3,550 labelled across 14 classes; 245 HAM10000
+  images unlabelled (metadata CSV missing) and excluded. Psoriasis absent; melanoma/BCC only as an
+  unspecified "Skin Cancer" folder. After removing 25 conflicting-label duplicates and 50 exact copies:
+  3,475 images, grouped 70/15/15 split with zero near-duplicate leakage.
+* **Classifier** (14 classes, held-out test n=496): ensemble of ImageNet MobileNetV2 + EfficientNet-EdgeTPU-M +
+  ResNet50-v2 features with a logistic-regression head — accuracy **61.5%** (95% CI 57–66%), macro-F1 0.41,
+  macro OvR ROC-AUC 0.88. Enabled classes: Acne F1 0.86, Skin Cancer (unspecified) F1 0.70, Eczema 0.36,
+  Seborrheic Keratosis 0.30 (n=7). Conformal coverage 91.3% (target 90%); confident predictions
+  (validated threshold) are 93% accurate on test but only 12% of images qualify — the rest go to further assessment.
+* **Simulation** (5 replications): AI assistance raised final diagnostic accuracy (0.81 → 0.85) and cut waits under
+  high load (56 → 48 min) and with two dermatologists (44 → 39 min), but at baseline load it did not shorten waits,
+  because the real classifier's confidence is usually below threshold and triggers longer reviews.
+
+## Images
+
+Site photos live in `frontend/public/img/`: `acne-split.jpg` (cover), `skin-layers-3d.jpg` (scan),
+`face-anatomy.jpg` (patients), `injection-portrait.jpg` and `line-art.jpg` (pipeline, clinic).
+Replace a file with the same name to change it; `*-sm.jpg` are small thumbnails. The animated visuals
+(particle network, 3D agent network, closing cell) are drawn live with three.js.
+
+## Honest substitutions (sandbox had no PyPI / npm / PyTorch access)
+
+| Planned | Delivered | Why |
+|---|---|---|
+| PyTorch fine-tuning | Frozen ImageNet backbones in ONNX Runtime + scikit-learn head (real transfer learning, no backbone fine-tuning) | PyTorch could not be installed |
+| Next.js | React + TypeScript + Tailwind SPA built with esbuild | npm registry blocked |
+| Framer Motion, Lucide React, R3F, Recharts | CSS / Web Animations, Lucide via react-icons, plain three.js, Plotly + D3 | not installable |
+| ChromaDB / FAISS + sentence embeddings | LangChain InMemoryVectorStore (persisted) + LSA embeddings (LangChain Embeddings API) | not installable |
+| LLM reasoning | Clearly labelled rule-based fallback; set `ANTHROPIC_API_KEY` to enable | no key provided |
+
+Dataset credit: images from the uploaded "Skin Disease Dataset" (largely DermNet-sourced clinical photos) and
+HAM10000 (Tschandl et al., *Sci Data* 2018). Check licences before redistribution.
